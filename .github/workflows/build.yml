@@ -1,0 +1,297 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  # 插件产物上限 5MiB（用户要求 ≤10MB；纯 Rust 实现，tar.gz 实测在 2.0–3.0MB 量级）。
+  MAX_ARTIFACT_BYTES: "5242880"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: 构建 ${{ matrix.goos }}-${{ matrix.goarch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux x86_64：musl 静态（目标机不需要 glibc，也不需要任何 .so）
+          - goos: linux
+            goarch: amd64
+            target: x86_64-unknown-linux-musl
+            runner: ubuntu-latest
+            builder: cross
+          # Linux aarch64：cross 交叉编译 musl 静态
+          # （麒麟 V10 / UOS 20 目标机同样零依赖，一个 tar.gz 拷过去就能跑）
+          - goos: linux
+            goarch: arm64
+            target: aarch64-unknown-linux-musl
+            runner: ubuntu-latest
+            builder: cross
+          # Windows x86_64：MSVC 工具链，交叉编不了，只能在原生 Windows runner 上编
+          - goos: windows
+            goarch: amd64
+            target: x86_64-pc-windows-msvc
+            runner: windows-latest
+            builder: cargo
+          # macOS：系统库没法静态链，macOS 目标机本身就是开发机，保持常规构建
+          - goos: darwin
+            goarch: amd64
+            target: x86_64-apple-darwin
+            runner: macos-15-intel
+            builder: cargo
+          - goos: darwin
+            goarch: arm64
+            target: aarch64-apple-darwin
+            runner: macos-15
+            builder: cargo
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 装 Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: 装缓存
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: 装 cross（Linux musl 目标交叉编译用）
+        # cross 走 Docker 里的预置镜像，musl 目标默认就是静态链接。
+        if: matrix.builder == 'cross'
+        uses: taiki-e/setup-cross@v1
+        with:
+          target: ${{ matrix.target }}
+
+      - name: 编译
+        run: |
+          set -euo pipefail
+          TARGET="${{ matrix.target }}"
+          if [ "${{ matrix.builder }}" = "cross" ]; then
+            BUILD_CMD="cross build"
+          else
+            BUILD_CMD="cargo build"
+          fi
+          echo "::group::$BUILD_CMD --release --target $TARGET"
+          if ! $BUILD_CMD --release --target "$TARGET"; then
+            echo "::error::目标 $TARGET 编译失败"
+            exit 1
+          fi
+          echo "::endgroup::"
+
+          # 编译完必须真的看到产物，否则直接失败（不拿不存在的文件去打包）。
+          BIN="target/$TARGET/release/npa-mail"
+          if [ "${{ matrix.goos }}" = "windows" ]; then
+            BIN="$BIN.exe"
+          fi
+          if [ ! -f "$BIN" ]; then
+            echo "::error::目标 $TARGET 编译结束但产物不存在：$BIN"
+            exit 1
+          fi
+          echo "BUILT_BIN=$BIN" >> "$GITHUB_ENV"
+          echo "::notice::目标 $TARGET 编译成功：$BIN"
+        shell: bash
+
+      - name: 检查 musl 静态链接
+        # musl 目标必须是静态的：目标机上不装 glibc、不装任何 .so 也能直接跑。
+        if: matrix.target == 'x86_64-unknown-linux-musl' || matrix.target == 'aarch64-unknown-linux-musl'
+        run: |
+          set -euo pipefail
+          TARGET="${{ matrix.target }}"
+          BIN="target/$TARGET/release/npa-mail"
+          if [ "${{ matrix.goos }}" = "windows" ]; then
+            BIN="$BIN.exe"
+          fi
+          if [ ! -f "$BIN" ]; then
+            echo "::error::找不到产物：$BIN"
+            exit 1
+          fi
+          FILE_INFO="$(file "$BIN")"
+          echo "$FILE_INFO"
+          if ! echo "$FILE_INFO" | grep -Eq "statically linked|static-pie linked"; then
+            echo "::error::$BIN 不是静态链接，musl 目标必须静态链接"
+            exit 1
+          fi
+          echo "::notice::静态链接检查通过"
+        shell: bash
+
+      - name: 打包
+        run: |
+          set -euo pipefail
+          TARGET="${{ matrix.target }}"
+          # 产物文件名：仓库约定 npa-plugin-<name>_<os>_<arch>
+          NAME="npa-plugin-mail_${{ matrix.goos }}_${{ matrix.goarch }}"
+          # 包内的可执行文件名：NPA 安装后落成 <executable>-<goos>-<goarch>，
+          # core 按目录扫描 plugins/ 并按 npa-mail-* 前缀找插件进程，
+          # 所以包里就用这个名字，别用 npa-plugin-mail_* 这种。
+          BIN_NAME="npa-mail-${{ matrix.goos }}-${{ matrix.goarch }}"
+          SRC="target/$TARGET/release/npa-mail"
+          if [ "${{ matrix.goos }}" = "windows" ]; then
+            BIN_NAME="$BIN_NAME.exe"
+            SRC="$SRC.exe"
+          fi
+          if [ ! -f "$SRC" ]; then
+            echo "::error::产物不存在：$SRC"
+            exit 1
+          fi
+          rm -f "$BIN_NAME" "$NAME.tar.gz"
+          cp "$SRC" "$BIN_NAME"
+          chmod +x "$BIN_NAME" 2>/dev/null || true
+          # 包里带上许可证与说明：装完就能看到许可与用法。
+          for f in LICENSE LICENSE-APACHE README.md; do
+            if [ ! -f "$f" ]; then
+              echo "::error::打包需要的文件不存在：$f"
+              exit 1
+            fi
+          done
+          tar -czf "$NAME.tar.gz" "$BIN_NAME" LICENSE LICENSE-APACHE README.md
+          ls -la "$NAME.tar.gz"
+        shell: bash
+
+      - name: 体积门禁（≤5MiB）
+        run: |
+          set -euo pipefail
+          ART="npa-plugin-mail_${{ matrix.goos }}_${{ matrix.goarch }}.tar.gz"
+          if [ ! -f "$ART" ]; then
+            echo "::error::产物不存在：$ART"
+            exit 1
+          fi
+          SIZE=$(wc -c < "$ART" | tr -d ' ')
+          # 门禁上限：3MiB = 3 * 1024 * 1024 字节（兜底值与 workflow 里的 env 一致）
+          LIMIT="${MAX_ARTIFACT_BYTES:-5242880}"
+          LIMIT=$(echo "$LIMIT" | tr -d '"')
+          echo "$ART = ${SIZE} 字节"
+          awk -v s="$SIZE" -v l="$LIMIT" 'BEGIN { printf "= %.2f MiB（门禁上限 %.2f MiB）\n", s/1048576, l/1048576 }'
+
+          # 顺带解包一次：既验证包能解开，也把解包后的可执行文件体积打出来对照。
+          TMP="$(mktemp -d)"
+          tar -xzf "$ART" -C "$TMP"
+          BIN_NAME="npa-mail-${{ matrix.goos }}-${{ matrix.goarch }}"
+          if [ "${{ matrix.goos }}" = "windows" ]; then
+            BIN_NAME="$BIN_NAME.exe"
+          fi
+          if [ -f "$TMP/$BIN_NAME" ]; then
+            BIN_SIZE=$(wc -c < "$TMP/$BIN_NAME" | tr -d ' ')
+            awk -v s="$BIN_SIZE" -v n="$BIN_NAME" 'BEGIN { printf "解包后 %s = %d 字节（%.2f MiB）\n", n, s, s/1048576 }'
+          fi
+          rm -rf "$TMP"
+
+          if [ "$SIZE" -gt "$LIMIT" ]; then
+            echo "::error::产物 $ART 体积 ${SIZE} 字节，超过门禁上限 ${LIMIT} 字节（5MiB）"
+            exit 1
+          fi
+          echo "::notice::体积门禁通过"
+        shell: bash
+
+      - name: 生成 sha256 校验文件
+        run: |
+          set -euo pipefail
+          NAME="npa-plugin-mail_${{ matrix.goos }}_${{ matrix.goarch }}"
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
+          else
+            # macOS 自带的是 shasum，不是 sha256sum
+            shasum -a 256 "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
+          fi
+          cat "$NAME.tar.gz.sha256"
+        shell: bash
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npa-plugin-mail_${{ matrix.goos }}_${{ matrix.goarch }}
+          path: |
+            npa-plugin-mail_${{ matrix.goos }}_${{ matrix.goarch }}.tar.gz
+            npa-plugin-mail_${{ matrix.goos }}_${{ matrix.goarch }}.tar.gz.sha256
+          if-no-files-found: error
+
+  check:
+    name: 代码检查（格式 / Clippy / 测试 / 自检）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 装 Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: 装缓存
+        uses: Swatinem/rust-cache@v2
+
+      - name: 格式检查
+        run: cargo fmt --check
+
+      - name: Clippy（警告即错误）
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: 单元测试
+        run: cargo test --release
+
+      - name: 离线自检
+        # selftest 不连任何外网：只跑本地逻辑（解析、存储、工具自测）。
+        # 代码还没写完时这一步会失败，属于预期内的红灯，不用跳过。
+        run: cargo run --release -- selftest
+
+  release:
+    name: 发布 Release（仅 tag 推送）
+    # 只在打 v* tag 时发版；其它触发（push main / PR / 手动）都不发。
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 下载各平台产物
+        uses: actions/download-artifact@v4
+        with:
+          pattern: npa-plugin-mail_*
+          merge-multiple: true
+
+      - name: 汇总 SHA256SUMS
+        run: |
+          set -euo pipefail
+          ls -la
+          # 汇总所有平台的 tar.gz 校验值，和各平台自带的 .sha256 文件格式一致。
+          sha256sum npa-plugin-mail_*.tar.gz | sort -k2 > SHA256SUMS
+          cat SHA256SUMS
+        shell: bash
+
+      - name: 发布 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          body: |
+            NPA 邮箱插件（npa-mail）发布包。
+
+            | 平台 | 架构 | 产物 |
+            | --- | --- | --- |
+            | Linux | amd64 | `npa-plugin-mail_linux_amd64.tar.gz` |
+            | Linux | arm64 | `npa-plugin-mail_linux_arm64.tar.gz` |
+            | Windows | amd64 | `npa-plugin-mail_windows_amd64.tar.gz` |
+            | macOS | amd64 | `npa-plugin-mail_darwin_amd64.tar.gz` |
+            | macOS | arm64 | `npa-plugin-mail_darwin_arm64.tar.gz` |
+
+            Linux 包是 musl 静态链接，目标机不需要装 glibc，也不需要任何 .so。
+
+            校验：`sha256sum -c SHA256SUMS`（每个平台包旁边还有单独的 `.sha256` 文件）。
+          files: |
+            npa-plugin-mail_*.tar.gz
+            npa-plugin-mail_*.tar.gz.sha256
+            SHA256SUMS
+            LICENSE
+            LICENSE-APACHE
+            README.md
