@@ -67,27 +67,32 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
-      - name: 装 cross（Linux musl 目标交叉编译用）
-        # cross 走 Docker 里的预置镜像，musl 目标默认就是静态链接。
+      - name: 交叉编译（Linux musl 静态）
+        # 用 cross 官方镜像在 Docker 里交叉编译：musl 目标默认静态链接。
+        # 不用第三方 action —— action 引用在 job 初始化阶段就要解析，
+        # 引用不存在的 action 会让所有矩阵任务直接挂掉。
         if: matrix.builder == 'cross'
-        uses: taiki-e/setup-cross@v1
-        with:
-          target: ${{ matrix.target }}
-
-      - name: 编译
         run: |
           set -euo pipefail
           TARGET="${{ matrix.target }}"
-          if [ "${{ matrix.builder }}" = "cross" ]; then
-            BUILD_CMD="cross build"
-          else
-            BUILD_CMD="cargo build"
-          fi
-          echo "::group::$BUILD_CMD --release --target $TARGET"
-          if ! $BUILD_CMD --release --target "$TARGET"; then
-            echo "::error::目标 $TARGET 编译失败"
-            exit 1
-          fi
+          echo "::group::docker run ghcr.io/cross-rs/$TARGET"
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE":/app \
+            -w /app \
+            "ghcr.io/cross-rs/$TARGET" \
+            cargo build --release --target "$TARGET"
+          echo "::endgroup::"
+          # 容器里是 root 编的，产物属主改回来，后面打包/缓存步骤才有权限。
+          sudo chown -R "$(id -u):$(id -g)" target
+        shell: bash
+
+      - name: 编译（本机工具链）
+        if: matrix.builder == 'cargo'
+        run: |
+          set -euo pipefail
+          TARGET="${{ matrix.target }}"
+          echo "::group::cargo build --release --target $TARGET"
+          cargo build --release --target "$TARGET"
           echo "::endgroup::"
 
           # 编译完必须真的看到产物，否则直接失败（不拿不存在的文件去打包）。
@@ -168,7 +173,7 @@ jobs:
             exit 1
           fi
           SIZE=$(wc -c < "$ART" | tr -d ' ')
-          # 门禁上限：3MiB = 3 * 1024 * 1024 字节（兜底值与 workflow 里的 env 一致）
+          # 门禁上限：5MiB = 5 * 1024 * 1024 字节（兜底值与 workflow 里的 env 一致）
           LIMIT="${MAX_ARTIFACT_BYTES:-5242880}"
           LIMIT=$(echo "$LIMIT" | tr -d '"')
           echo "$ART = ${SIZE} 字节"

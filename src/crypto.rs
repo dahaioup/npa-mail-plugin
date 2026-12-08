@@ -19,6 +19,8 @@ pub fn random_bytes(n: usize) -> Result<Vec<u8>> {
 }
 
 /// 生成随机字节的十六进制字符串。
+// 目前只有 macOS 的通知队列文件名用它；别的平台用不到就别报死代码。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn random_hex(n: usize) -> String {
     random_bytes(n)
         .map(|b| b.iter().map(|x| format!("{x:02x}")).collect())
