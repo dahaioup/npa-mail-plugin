@@ -27,32 +27,43 @@ jobs:
           - goos: linux
             goarch: amd64
             target: x86_64-unknown-linux-musl
+            rust_target: x86_64-unknown-linux-musl
             runner: ubuntu-latest
-            builder: cross
-          # Linux aarch64：cross 交叉编译 musl 静态
+            builder: cargo
+            static_crt: ""
+          # Linux aarch64：zig 交叉编译 musl 静态
           # （麒麟 V10 / UOS 20 目标机同样零依赖，一个 tar.gz 拷过去就能跑）
           - goos: linux
             goarch: arm64
             target: aarch64-unknown-linux-musl
+            rust_target: aarch64-unknown-linux-musl
             runner: ubuntu-latest
-            builder: cross
-          # Windows x86_64：MSVC 工具链，交叉编不了，只能在原生 Windows runner 上编
+            builder: zig
+            static_crt: ""
+          # Windows x86_64：mingw 交叉编译 + 静态 CRT
+          # （静态 CRT 才能在没有装 VC++ 运行时的干净 Windows 上直接跑）
           - goos: windows
             goarch: amd64
-            target: x86_64-pc-windows-msvc
-            runner: windows-latest
+            target: x86_64-pc-windows-gnu
+            rust_target: x86_64-pc-windows-gnu
+            runner: ubuntu-latest
             builder: cargo
+            static_crt: "-C target-feature=+crt-static"
           # macOS：系统库没法静态链，macOS 目标机本身就是开发机，保持常规构建
           - goos: darwin
             goarch: amd64
             target: x86_64-apple-darwin
+            rust_target: x86_64-apple-darwin
             runner: macos-15-intel
             builder: cargo
+            static_crt: ""
           - goos: darwin
             goarch: arm64
             target: aarch64-apple-darwin
+            rust_target: aarch64-apple-darwin
             runner: macos-15
             builder: cargo
+            static_crt: ""
 
     steps:
       - uses: actions/checkout@v4
@@ -60,64 +71,176 @@ jobs:
       - name: 装 Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.rust_target }}
 
       - name: 装缓存
         uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
 
-      - name: 交叉编译（Linux musl 静态）
-        # 用 cross 官方镜像在 Docker 里交叉编译：musl 目标默认静态链接。
-        # 不用第三方 action —— action 引用在 job 初始化阶段就要解析，
-        # 引用不存在的 action 会让所有矩阵任务直接挂掉。
-        if: matrix.builder == 'cross'
+      - name: 装 zig（Linux aarch64 交叉编译用）
+        if: matrix.builder == 'zig'
         run: |
           set -euo pipefail
-          TARGET="${{ matrix.target }}"
-          echo "::group::docker run ghcr.io/cross-rs/$TARGET"
-          docker run --rm \
-            -v "$GITHUB_WORKSPACE":/app \
-            -w /app \
-            "ghcr.io/cross-rs/$TARGET" \
-            cargo build --release --target "$TARGET"
-          echo "::endgroup::"
-          # 容器里是 root 编的，产物属主改回来，后面打包/缓存步骤才有权限。
-          sudo chown -R "$(id -u):$(id -g)" target
-        shell: bash
+          ZIG_VERSION=0.13.0
+          curl -sSL "https://ziglang.org/download/${ZIG_VERSION}/zig-linux-x86_64-${ZIG_VERSION}.tar.xz" -o zig.tar.xz
+          tar -xf zig.tar.xz
+          mv "zig-linux-x86_64-${ZIG_VERSION}" /opt/zig
+          echo "/opt/zig" >> "$GITHUB_PATH"
+          ln -sf /opt/zig/zig /usr/local/bin/zig
+          zig version
 
-      - name: 编译（本机工具链）
-        if: matrix.builder == 'cargo'
+      - name: 装 cargo-zigbuild
+        if: matrix.builder == 'zig'
+        run: cargo install cargo-zigbuild --locked
+
+      - name: 装 musl 工具链（x86_64 musl 目标链接用）
+        # x86_64-unknown-linux-musl 想用系统的 musl-gcc 链接就需要 musl-tools；
+        # 没有它就退回 rust 自带的自包含链接（见下面「编译」步的回落分支）。
+        if: matrix.target == 'x86_64-unknown-linux-musl'
         run: |
           set -euo pipefail
-          TARGET="${{ matrix.target }}"
-          echo "::group::cargo build --release --target $TARGET"
-          cargo build --release --target "$TARGET"
-          echo "::endgroup::"
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          musl-gcc --version
 
-          # 编译完必须真的看到产物，否则直接失败（不拿不存在的文件去打包）。
-          BIN="target/$TARGET/release/npa-mail"
-          if [ "${{ matrix.goos }}" = "windows" ]; then
-            BIN="$BIN.exe"
+      - name: 装 mingw-w64（Windows 交叉编译用）
+        if: matrix.goos == 'windows'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y mingw-w64
+          x86_64-w64-mingw32-gcc --version
+
+      - name: 编译
+        run: |
+          set -euo pipefail
+          BASE_RUSTFLAGS="${{ matrix.static_crt }}"
+          export RUSTFLAGS="$BASE_RUSTFLAGS"
+          if [ "${{ matrix.builder }}" = "zig" ]; then
+            BUILD_CMD="cargo zigbuild"
+          else
+            BUILD_CMD="cargo build"
           fi
-          if [ ! -f "$BIN" ]; then
-            echo "::error::目标 $TARGET 编译结束但产物不存在：$BIN"
+
+          # build_one <target>：编译单个目标。
+          # 只有「编译成功」且「产物真的存在」才算这个目标成功。
+          build_one() {
+            local t="$1"
+            local rc=0
+            echo "::group::$BUILD_CMD --release --target $t"
+            $BUILD_CMD --release --target "$t" || rc=$?
+            echo "::endgroup::"
+            if [ "$rc" -ne 0 ]; then
+              echo "::error::目标 $t 编译失败（退出码 $rc）"
+              return 1
+            fi
+            if [ ! -f "target/$t/release/npa-mail" ] && [ ! -f "target/$t/release/npa-mail.exe" ]; then
+              echo "::error::目标 $t 编译结束但产物不存在（target/$t/release/npa-mail）"
+              return 1
+            fi
+            echo "::notice::目标 $t 编译成功"
+            BUILT_TARGET="$t"
+            echo "BUILT_TARGET=$t" >> "$GITHUB_ENV"
+            return 0
+          }
+
+          case "${{ matrix.goos }}-${{ matrix.goarch }}" in
+            linux-amd64)
+              # 首选：musl 静态 + musl-tools 的 musl-gcc 链接
+              export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc
+              export RUSTFLAGS="$BASE_RUSTFLAGS -C link-self-contained=no"
+              if build_one x86_64-unknown-linux-musl; then
+                :
+              else
+                # 回落一：rust 自带的自包含 musl 链接（不依赖 musl-tools）
+                unset CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER
+                export RUSTFLAGS="$BASE_RUSTFLAGS"
+                if build_one x86_64-unknown-linux-musl; then
+                  :
+                else
+                  # 回落二：gnu 目标（依赖目标机 glibc，只作最后保底）
+                  if build_one x86_64-unknown-linux-gnu; then
+                    :
+                  else
+                    echo "::error::x86_64 的 musl / gnu 目标都没编出来"
+                    exit 1
+                  fi
+                fi
+              fi
+              ;;
+            linux-arm64)
+              # zig 交叉编译：musl 静态优先，退回到 glibc 2.28 基线
+              if build_one aarch64-unknown-linux-musl; then
+                :
+              else
+                if build_one aarch64-unknown-linux-gnu.2.28; then
+                  :
+                else
+                  echo "::error::aarch64 的 musl / gnu.2.28 目标都没编出来"
+                  exit 1
+                fi
+              fi
+              ;;
+            windows-amd64)
+              # 静态 CRT 优先；万一静态 CRT 编不过，退回动态 CRT（目标机需要装 VC++ 运行时）
+              export RUSTFLAGS="$BASE_RUSTFLAGS"
+              if build_one x86_64-pc-windows-gnu; then
+                :
+              else
+                export RUSTFLAGS=""
+                if build_one x86_64-pc-windows-gnu; then
+                  :
+                else
+                  echo "::error::windows 目标编译失败"
+                  exit 1
+                fi
+              fi
+              ;;
+            *)
+              build_one "${{ matrix.target }}"
+              ;;
+          esac
+
+          # 最后的硬校验：产物必须真的存在，否则直接失败。
+          if [ -z "${BUILT_TARGET:-}" ]; then
+            echo "::error::没有成功构建的目标"
             exit 1
           fi
-          echo "BUILT_BIN=$BIN" >> "$GITHUB_ENV"
-          echo "::notice::目标 $TARGET 编译成功：$BIN"
+          if [ ! -f "target/$BUILT_TARGET/release/npa-mail" ] && \
+             [ ! -f "target/$BUILT_TARGET/release/npa-mail.exe" ]; then
+            echo "::error::产物不存在：target/$BUILT_TARGET/release/npa-mail"
+            exit 1
+          fi
+          echo "::notice::最终目标：$BUILT_TARGET"
+        shell: bash
+
+      - name: 冒烟自检
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        run: |
+          set -euo pipefail
+          # 按实际构建出来的目标定位产物，不按矩阵变量猜。
+          TARGET="${BUILT_TARGET:-}"
+          if [ -z "$TARGET" ]; then
+            echo "::error::没有成功构建的目标，冒烟自检无法进行"
+            exit 1
+          fi
+          BIN="target/$TARGET/release/npa-mail"
+          if [ ! -x "$BIN" ]; then
+            echo "::error::冒烟自检找不到可执行文件：$BIN"
+            exit 1
+          fi
+          echo "自检目标：$TARGET"
+          "$BIN" selftest
         shell: bash
 
       - name: 检查 musl 静态链接
         # musl 目标必须是静态的：目标机上不装 glibc、不装任何 .so 也能直接跑。
-        if: matrix.target == 'x86_64-unknown-linux-musl' || matrix.target == 'aarch64-unknown-linux-musl'
+        if: matrix.goos == 'linux'
         run: |
           set -euo pipefail
-          TARGET="${{ matrix.target }}"
+          TARGET="${BUILT_TARGET:-}"
           BIN="target/$TARGET/release/npa-mail"
-          if [ "${{ matrix.goos }}" = "windows" ]; then
-            BIN="$BIN.exe"
-          fi
           if [ ! -f "$BIN" ]; then
             echo "::error::找不到产物：$BIN"
             exit 1
@@ -134,17 +257,22 @@ jobs:
       - name: 打包
         run: |
           set -euo pipefail
-          TARGET="${{ matrix.target }}"
+          TARGET="${BUILT_TARGET:-}"
+          if [ -z "$TARGET" ]; then
+            echo "::error::没有成功构建的目标，拒绝打包"
+            exit 1
+          fi
           # 产物文件名：仓库约定 npa-plugin-<name>_<os>_<arch>
           NAME="npa-plugin-mail_${{ matrix.goos }}_${{ matrix.goarch }}"
           # 包内的可执行文件名：NPA 安装后落成 <executable>-<goos>-<goarch>，
           # core 按目录扫描 plugins/ 并按 npa-mail-* 前缀找插件进程，
           # 所以包里就用这个名字，别用 npa-plugin-mail_* 这种。
           BIN_NAME="npa-mail-${{ matrix.goos }}-${{ matrix.goarch }}"
-          SRC="target/$TARGET/release/npa-mail"
           if [ "${{ matrix.goos }}" = "windows" ]; then
             BIN_NAME="$BIN_NAME.exe"
-            SRC="$SRC.exe"
+            SRC="target/$TARGET/release/npa-mail.exe"
+          else
+            SRC="target/$TARGET/release/npa-mail"
           fi
           if [ ! -f "$SRC" ]; then
             echo "::error::产物不存在：$SRC"
@@ -291,6 +419,7 @@ jobs:
             | macOS | arm64 | `npa-plugin-mail_darwin_arm64.tar.gz` |
 
             Linux 包是 musl 静态链接，目标机不需要装 glibc，也不需要任何 .so。
+            Windows 包是 mingw + 静态 CRT，目标机不需要装 VC++ 运行时。
 
             校验：`sha256sum -c SHA256SUMS`（每个平台包旁边还有单独的 `.sha256` 文件）。
           files: |

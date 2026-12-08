@@ -154,9 +154,10 @@ async fn run_plugin() -> Result<()> {
         });
     }
 
-    // Web + MCP 服务。
+    // Web + MCP 服务。端口取参数里的 http_port（默认 56756）。
     let bind = bind_addr(settings.allow_lan);
-    match tokio::net::TcpListener::bind(bind).await {
+    let listen_addr = format!("{bind}:{}", settings.http_port);
+    match tokio::net::TcpListener::bind(&listen_addr).await {
         Ok(listener) => {
             tracing::info!(
                 addr = %listener.local_addr()?,
@@ -169,7 +170,7 @@ async fn run_plugin() -> Result<()> {
                 }
             });
         }
-        Err(e) => tracing::error!("监听 {bind} 失败（Web 页面不可用）: {e}"),
+        Err(e) => tracing::error!("监听 {listen_addr} 失败（Web 页面不可用）: {e}"),
     }
 
     // 后台收信。
