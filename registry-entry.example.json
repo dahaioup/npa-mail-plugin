@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "plugins": [
+    {
+      "id": "npa-mail",
+      "name": "NPA 邮箱插件",
+      "version": "0.1.0",
+      "description": "IMAP/SMTP 收发邮件 / 多账号管理 / Web UI / 系统通知提醒新邮件",
+      "kind": "plugin",
+      "capabilities": ["mail.list_accounts", "mail.list_folders", "mail.list_messages", "mail.get_message", "mail.search_messages", "mail.send_mail", "mail.mark_read", "mail.sync"],
+      "install": {
+        "dir": "plugins/mail",
+        "executable": "npa-mail"
+      },
+      "requires": [],
+      "artifacts": [
+        {
+          "os": "linux",
+          "arch": "amd64",
+          "url": "https://github.com/dahaioup/npa-mail-plugin/releases/download/v0.1.0/npa-plugin-mail_linux_amd64.tar.gz",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "size": 0,
+          "format": "tar.gz"
+        },
+        {
+          "os": "linux",
+          "arch": "arm64",
+          "url": "https://github.com/dahaioup/npa-mail-plugin/releases/download/v0.1.0/npa-plugin-mail_linux_arm64.tar.gz",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "size": 0,
+          "format": "tar.gz"
+        },
+        {
+          "os": "windows",
+          "arch": "amd64",
+          "url": "https://github.com/dahaioup/npa-mail-plugin/releases/download/v0.1.0/npa-plugin-mail_windows_amd64.tar.gz",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "size": 0,
+          "format": "tar.gz"
+        },
+        {
+          "os": "darwin",
+          "arch": "amd64",
+          "url": "https://github.com/dahaioup/npa-mail-plugin/releases/download/v0.1.0/npa-plugin-mail_darwin_amd64.tar.gz",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "size": 0,
+          "format": "tar.gz"
+        },
+        {
+          "os": "darwin",
+          "arch": "arm64",
+          "url": "https://github.com/dahaioup/npa-mail-plugin/releases/download/v0.1.0/npa-plugin-mail_darwin_arm64.tar.gz",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "size": 0,
+          "format": "tar.gz"
+        }
+      ]
+    }
+  ]
+}

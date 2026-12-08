@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NPA 邮箱</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">📧 <span>NPA 邮箱</span></div>
+  <div class="topbar-actions">
+    <input id="search" type="search" placeholder="搜索主题 / 发件人 / 正文片段" autocomplete="off">
+    <label class="chk"><input id="unread-only" type="checkbox"> 只看未读</label>
+    <button id="btn-sync" title="立即同步收件箱">↻ 同步</button>
+    <button id="btn-compose" class="primary">✉ 写邮件</button>
+    <button id="btn-accounts" title="账号管理">⚙ 账号</button>
+  </div>
+</header>
+
+<main class="layout">
+  <aside class="sidebar">
+    <div class="sidebar-title">邮箱</div>
+    <div id="accounts" class="accounts"></div>
+    <div class="sidebar-title">文件夹</div>
+    <div id="folders" class="folders"></div>
+  </aside>
+
+  <section class="list-pane">
+    <div id="list-header" class="list-header">未选择邮箱</div>
+    <div id="messages" class="messages"></div>
+  </section>
+
+  <section class="detail-pane">
+    <div id="detail" class="detail empty">选择一封邮件查看内容</div>
+  </section>
+</main>
+
+<!-- 写邮件 -->
+<div id="compose-modal" class="modal hidden">
+  <div class="modal-card">
+    <h2>写邮件</h2>
+    <label>发件账号</label>
+    <select id="compose-from"></select>
+    <label>收件人（多个用逗号分隔）</label>
+    <input id="compose-to" placeholder="a@example.com, b@example.com">
+    <label>抄送（可选）</label>
+    <input id="compose-cc" placeholder="c@example.com">
+    <label>主题</label>
+    <input id="compose-subject" placeholder="主题">
+    <label>正文</label>
+    <textarea id="compose-body" rows="10" placeholder="写点什么…"></textarea>
+    <div class="modal-actions">
+      <span id="compose-status" class="hint"></span>
+      <button id="compose-cancel">取消</button>
+      <button id="compose-send" class="primary">发送</button>
+    </div>
+  </div>
+</div>
+
+<!-- 账号管理 -->
+<div id="account-modal" class="modal hidden">
+  <div class="modal-card">
+    <h2>邮箱账号</h2>
+    <div id="account-list" class="account-list"></div>
+    <details id="account-form-wrap">
+      <summary>添加 / 修改账号</summary>
+      <label>邮箱地址</label>
+      <input id="acc-email" placeholder="user@example.com">
+      <label>显示名称</label>
+      <input id="acc-name" placeholder="张三">
+      <label>IMAP 服务器</label>
+      <div class="row">
+        <input id="acc-imap-host" placeholder="imap.example.com">
+        <input id="acc-imap-port" type="number" placeholder="993" value="993">
+        <select id="acc-imap-tls">
+          <option value="implicit">隐式 TLS</option>
+          <option value="starttls">STARTTLS</option>
+          <option value="none">明文</option>
+        </select>
+      </div>
+      <label>IMAP 用户名（留空用邮箱地址）</label>
+      <input id="acc-imap-user" placeholder="留空 = 邮箱地址">
+      <label>IMAP 密码 / 授权码</label>
+      <input id="acc-imap-pass" type="password" placeholder="留空表示不修改">
+      <label>SMTP 服务器</label>
+      <div class="row">
+        <input id="acc-smtp-host" placeholder="smtp.example.com">
+        <input id="acc-smtp-port" type="number" placeholder="465" value="465">
+        <select id="acc-smtp-tls">
+          <option value="implicit">隐式 TLS</option>
+          <option value="starttls">STARTTLS</option>
+          <option value="none">明文</option>
+        </select>
+      </div>
+      <label>SMTP 用户名（留空用邮箱地址）</label>
+      <input id="acc-smtp-user" placeholder="留空 = 邮箱地址">
+      <label>SMTP 密码 / 授权码</label>
+      <input id="acc-smtp-pass" type="password" placeholder="留空表示不修改">
+      <label class="chk"><input id="acc-notify" type="checkbox" checked> 新邮件弹系统通知</label>
+      <div class="modal-actions">
+        <span id="account-status" class="hint"></span>
+        <button id="account-cancel">关闭</button>
+        <button id="account-save" class="primary">保存</button>
+      </div>
+    </details>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+<script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+# Rust 构建产物
+/target
+
+# Cargo.lock 不忽略：这是二进制项目（要发布 tar.gz），依赖版本必须锁死并提交，
+# 保证 CI 与本地编出来的二进制一致。
+
+# macOS
+.DS_Store
+
+# 本地打的安装包
+*.tar.gz
+dist/
