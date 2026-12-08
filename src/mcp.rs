@@ -77,6 +77,7 @@ async fn handle_one(req: &Value) -> Value {
             match tools::call(name, args).await {
                 Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":{
                     "content": [{"type":"text","text": serde_json::to_string_pretty(&result).unwrap_or_default()}],
+                    "structuredContent": result,
                     "isError": false,
                 }}),
                 Err(e) => json!({"jsonrpc":"2.0","id":id,"result":{
