@@ -9,7 +9,9 @@ use anyhow::{anyhow, Result};
 use notify_rust::Notification;
 
 /// 通知超时时间（秒）。
-const TIMEOUT_SECS: u64 = 30;
+///
+/// 与通用通知服务 npa-notify 保持一致：留一小时，用户晚点再点通知也能跳回邮件。
+const TIMEOUT_SECS: u64 = 3600;
 
 pub fn notify(notice: &MailNotice) -> Result<()> {
     let mut notification = Notification::new();
