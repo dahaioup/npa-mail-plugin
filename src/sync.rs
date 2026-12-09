@@ -13,10 +13,6 @@ pub fn spawn(state: Arc<AppState>) {
         // 启动后先缓一下：让 NPA 的握手和 Web 服务先就绪。
         tokio::time::sleep(Duration::from_secs(3)).await;
         loop {
-            let interval = {
-                let s = state.settings.read().await;
-                s.poll_interval_secs.clamp(10, 3600)
-            };
             let accounts = state.accounts().await;
             for account in accounts {
                 let folder = account.inbox.clone();
@@ -39,7 +35,18 @@ pub fn spawn(state: Arc<AppState>) {
                     }
                 }
             }
-            tokio::time::sleep(Duration::from_secs(interval)).await;
+            // 等下一轮。参数（在 Web 页面里改了轮询间隔）会立刻打断这个等待，
+            // 所以新间隔不用等旧间隔走完才生效。
+            let interval = {
+                let s = state.settings.read().await;
+                s.poll_interval_secs.clamp(10, 3600)
+            };
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(interval)) => {}
+                _ = state.settings_changed.notified() => {
+                    tracing::info!("参数变了，重新按新间隔计时");
+                }
+            }
         }
     });
 }

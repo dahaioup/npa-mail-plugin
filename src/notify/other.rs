@@ -8,18 +8,24 @@ use super::MailNotice;
 use anyhow::{anyhow, Result};
 use notify_rust::Notification;
 
-/// 通知超时时间（秒）。
+/// 通知超时时间（秒）的默认值。
 ///
 /// 与通用通知服务 npa-notify 保持一致：留一小时，用户晚点再点通知也能跳回邮件。
-const TIMEOUT_SECS: u64 = 3600;
+/// Web 页面里改「通知显示时长」后，这里按每条通知传入的实际值走。
+const DEFAULT_TIMEOUT_SECS: u64 = 3600;
 
 pub fn notify(notice: &MailNotice) -> Result<()> {
+    let timeout = if notice.timeout_secs == 0 {
+        DEFAULT_TIMEOUT_SECS
+    } else {
+        notice.timeout_secs
+    };
     let mut notification = Notification::new();
     notification
         .summary(&notice.title)
         .body(&notice.body)
         .action("open", "打开")
-        .timeout(std::time::Duration::from_secs(TIMEOUT_SECS));
+        .timeout(std::time::Duration::from_secs(timeout));
 
     let url = notice.url.clone();
     let handle = notification

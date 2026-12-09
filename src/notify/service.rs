@@ -50,6 +50,7 @@ pub fn notify_via_service(notice: &MailNotice) -> Result<bool> {
         "body": notice.body,
         "url": notice.url,
         "source": "邮箱",
+        "timeout_secs": notice.timeout_secs,
     });
     let body = serde_json::to_vec(&payload)?;
 

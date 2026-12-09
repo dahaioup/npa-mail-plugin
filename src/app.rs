@@ -23,13 +23,20 @@ pub fn state() -> Result<Arc<AppState>> {
         .ok_or_else(|| anyhow!("插件状态尚未初始化"))
 }
 
-/// 插件参数（对应 NPA 设置页）。
+/// 插件参数（对应 NPA 设置页，也可以在 Web 页面里改）。
+///
+/// 参数只有一份真相：AppState.settings。任何一处改动都走
+/// `AppState::update_settings`，落盘到 `~/.npa/mail/settings.json`，
+/// 插件重启后仍然生效。
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     /// 收信轮询间隔（秒）。
     pub poll_interval_secs: u64,
     /// 是否弹系统通知。
     pub notify_enabled: bool,
+    /// 通知显示 / 等待用户点击的时长（秒）。
+    pub notify_timeout_secs: u64,
     /// 列表每页条数。
     pub page_size: usize,
     /// 是否允许局域网访问 Web 页面（默认只监听回环）。
@@ -45,6 +52,7 @@ impl Default for Settings {
         Self {
             poll_interval_secs: 60,
             notify_enabled: true,
+            notify_timeout_secs: 3600,
             page_size: 50,
             allow_lan: false,
             load_remote_images: false,
@@ -62,6 +70,10 @@ impl Settings {
             self.poll_interval_secs.to_string(),
         );
         m.insert("notify_enabled".into(), self.notify_enabled.to_string());
+        m.insert(
+            "notify_timeout_secs".into(),
+            self.notify_timeout_secs.to_string(),
+        );
         m.insert("page_size".into(), self.page_size.to_string());
         m.insert("allow_lan".into(), self.allow_lan.to_string());
         m.insert(
@@ -72,7 +84,7 @@ impl Settings {
         m
     }
 
-    /// 应用 core 下发的参数变更（未声明的键忽略）。
+    /// 应用参数变更（未声明的键忽略）。
     pub fn apply(&mut self, values: &std::collections::BTreeMap<String, String>) {
         for (key, raw) in values {
             let v = raw.trim();
@@ -83,6 +95,11 @@ impl Settings {
                     }
                 }
                 "notify_enabled" => self.notify_enabled = parse_bool(v),
+                "notify_timeout_secs" => {
+                    if let Ok(n) = v.parse::<u64>() {
+                        self.notify_timeout_secs = n.clamp(30, 86400);
+                    }
+                }
                 "page_size" => {
                     if let Ok(n) = v.parse::<usize>() {
                         self.page_size = n.clamp(10, 500);
@@ -100,6 +117,33 @@ impl Settings {
                 _ => {}
             }
         }
+    }
+
+    /// 从磁盘读参数（文件不存在或坏了就用默认值）。
+    pub fn load() -> Result<Self> {
+        let path = config::settings_path();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(_) => return Ok(Self::default()),
+        };
+        match serde_json::from_str::<Self>(&text) {
+            Ok(s) => Ok(s),
+            Err(e) => {
+                tracing::warn!("参数文件读不了（用默认值）: {e}");
+                Ok(Self::default())
+            }
+        }
+    }
+
+    /// 落盘（先写临时文件再改名，避免写一半被读到）。
+    pub fn save(&self) -> Result<()> {
+        let path = config::settings_path();
+        let tmp = path.with_extension("json.tmp");
+        let data = serde_json::to_vec_pretty(self)?;
+        std::fs::write(&tmp, &data)?;
+        std::fs::rename(&tmp, &path)?;
+        crate::crypto::restrict_permissions(&path);
+        Ok(())
     }
 }
 
@@ -146,6 +190,8 @@ pub struct AppState {
     pub secrets: RwLock<Secrets>,
     pub store: Mutex<Store>,
     pub settings: RwLock<Settings>,
+    /// 参数变了就敲一下：后台同步循环会立刻重新计时，新的轮询间隔马上生效。
+    pub settings_changed: tokio::sync::Notify,
     pub started: Instant,
     pub events: broadcast::Sender<ServerEvent>,
 }
@@ -157,15 +203,52 @@ impl AppState {
         let accounts = config::load_accounts()?;
         let secrets = config::load_secrets()?;
         let store = Store::open(&config::db_path())?;
+        let settings = Settings::load()?;
         let (events, _) = broadcast::channel(256);
         Ok(Arc::new(Self {
             accounts: RwLock::new(accounts),
             secrets: RwLock::new(secrets),
             store: Mutex::new(store),
-            settings: RwLock::new(Settings::default()),
+            settings: RwLock::new(settings),
+            settings_changed: tokio::sync::Notify::new(),
             started: Instant::now(),
             events,
         }))
+    }
+
+    /// 改参数：应用 → 落盘 → 通知后台任务。
+    ///
+    /// Web 页面与 NPA 设置页都走这里，两边看到的是同一份参数。
+    pub async fn update_settings(
+        &self,
+        values: &std::collections::BTreeMap<String, String>,
+    ) -> Result<Settings> {
+        let updated = {
+            let mut cur = self.settings.write().await;
+            cur.apply(values);
+            cur.save()?;
+            cur.clone()
+        };
+        tracing::info!("参数已更新: {:?}", updated.values());
+        self.settings_changed.notify_one();
+        Ok(updated)
+    }
+
+    /// 同上，但入参是 JSON（Web 页面直接 POST 一个对象）。
+    pub async fn update_settings_json(&self, values: &serde_json::Value) -> Result<Settings> {
+        let mut map = std::collections::BTreeMap::new();
+        if let Some(obj) = values.as_object() {
+            for (k, v) in obj {
+                let s = match v {
+                    serde_json::Value::String(s) => s.clone(),
+                    serde_json::Value::Bool(b) => b.to_string(),
+                    serde_json::Value::Number(n) => n.to_string(),
+                    _ => continue,
+                };
+                map.insert(k.clone(), s);
+            }
+        }
+        self.update_settings(&map).await
     }
 
     /// 账号列表。
@@ -242,5 +325,76 @@ impl AppState {
     /// 运行了多少秒。
     pub fn uptime_secs(&self) -> u64 {
         self.started.elapsed().as_secs()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map(pairs: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn applies_poll_and_notify_timeout() {
+        let mut s = Settings::default();
+        s.apply(&map(&[
+            ("poll_interval_secs", "30"),
+            ("notify_timeout_secs", "120"),
+            ("notify_enabled", "false"),
+        ]));
+        assert_eq!(s.poll_interval_secs, 30);
+        assert_eq!(s.notify_timeout_secs, 120);
+        assert!(!s.notify_enabled);
+    }
+
+    #[test]
+    fn clamps_out_of_range_values() {
+        let mut s = Settings::default();
+        s.apply(&map(&[
+            ("poll_interval_secs", "1"),      // 太小
+            ("notify_timeout_secs", "99999"), // 太大
+            ("page_size", "9999"),
+        ]));
+        assert_eq!(s.poll_interval_secs, 10);
+        assert_eq!(s.notify_timeout_secs, 86400);
+        assert_eq!(s.page_size, 500);
+    }
+
+    #[test]
+    fn ignores_unknown_keys() {
+        let mut s = Settings::default();
+        let before = s.values();
+        s.apply(&map(&[("nope", "1")]));
+        assert_eq!(s.values(), before);
+    }
+
+    #[test]
+    fn settings_round_trip_through_disk() {
+        let mut s = Settings::default();
+        s.apply(&map(&[
+            ("poll_interval_secs", "45"),
+            ("notify_timeout_secs", "900"),
+        ]));
+        let json = serde_json::to_string(&s).unwrap();
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.poll_interval_secs, 45);
+        assert_eq!(back.notify_timeout_secs, 900);
+    }
+
+    #[test]
+    fn missing_fields_fall_back_to_defaults() {
+        // 老版本写的参数文件没有 notify_timeout_secs，反序列化要能兜住。
+        let s: Settings = serde_json::from_str(r#"{"poll_interval_secs": 90}"#).unwrap();
+        assert_eq!(s.poll_interval_secs, 90);
+        assert_eq!(
+            s.notify_timeout_secs,
+            Settings::default().notify_timeout_secs
+        );
+        assert_eq!(s.http_port, Settings::default().http_port);
     }
 }

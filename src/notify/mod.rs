@@ -23,6 +23,8 @@ pub struct MailNotice {
     pub body: String,
     /// 点击通知后打开的链接。
     pub url: String,
+    /// 通知显示 / 等待用户点击的时长（秒）；0 表示用系统默认。
+    pub timeout_secs: u64,
 }
 
 #[cfg(target_os = "macos")]

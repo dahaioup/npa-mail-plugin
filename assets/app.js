@@ -395,6 +395,43 @@ function openAccounts() {
   $('account-modal').classList.remove('hidden');
 }
 
+// ---- 参数设置 ----
+
+function openSettings() {
+  const s = state.settings || {};
+  $('set-poll').value = s.poll_interval_secs ?? 60;
+  $('set-notify-timeout').value = s.notify_timeout_secs ?? 3600;
+  $('set-notify-enabled').checked = s.notify_enabled !== false;
+  $('set-page-size').value = s.page_size ?? 50;
+  $('set-remote-images').checked = !!s.load_remote_images;
+  $('settings-status').textContent = '';
+  $('settings-modal').classList.remove('hidden');
+}
+
+async function saveSettings() {
+  const body = {
+    poll_interval_secs: Number($('set-poll').value || 60),
+    notify_timeout_secs: Number($('set-notify-timeout').value || 3600),
+    notify_enabled: $('set-notify-enabled').checked,
+    page_size: Number($('set-page-size').value || 50),
+    load_remote_images: $('set-remote-images').checked,
+  };
+  try {
+    const data = await api('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    state.settings = data.settings || state.settings;
+    $('settings-status').textContent = '已保存并生效';
+    toast('参数已保存');
+    await loadState();
+  } catch (e) {
+    $('settings-status').textContent = e.message;
+    toast(e.message, true);
+  }
+}
+
 async function saveAccount() {
   const body = {
     email: $('acc-email').value.trim(),
@@ -473,6 +510,9 @@ async function applyDeepLink() {
 $('btn-sync').onclick = syncNow;
 $('btn-compose').onclick = () => openCompose();
 $('btn-accounts').onclick = openAccounts;
+$('btn-settings').onclick = openSettings;
+$('settings-cancel').onclick = () => $('settings-modal').classList.add('hidden');
+$('settings-save').onclick = saveSettings;
 $('compose-cancel').onclick = () => $('compose-modal').classList.add('hidden');
 $('compose-send').onclick = sendMail;
 $('account-cancel').onclick = () => $('account-modal').classList.add('hidden');

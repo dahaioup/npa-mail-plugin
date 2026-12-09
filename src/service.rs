@@ -865,6 +865,7 @@ pub async fn sync_account(
                     title: format!("新邮件 · {}", account.email),
                     body: format!("{from}: {}", cached.subject),
                     url,
+                    timeout_secs: settings.notify_timeout_secs,
                 };
                 if let Err(e) = crate::notify::notify(&notice) {
                     tracing::warn!("系统通知失败: {e}");

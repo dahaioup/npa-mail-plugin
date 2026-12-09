@@ -15,6 +15,7 @@
     <button id="btn-sync" title="立即同步收件箱">↻ 同步</button>
     <button id="btn-compose" class="primary">✉ 写邮件</button>
     <button id="btn-accounts" title="账号管理">⚙ 账号</button>
+    <button id="btn-settings" title="参数设置">🔧 设置</button>
   </div>
 </header>
 
@@ -104,6 +105,29 @@
         <button id="account-save" class="primary">保存</button>
       </div>
     </details>
+  </div>
+</div>
+
+<!-- 参数设置 -->
+<div id="settings-modal" class="modal hidden">
+  <div class="modal-card">
+    <h2>参数设置</h2>
+    <label>收信轮询间隔（秒）</label>
+    <input id="set-poll" type="number" min="10" max="3600" step="5" value="60">
+    <span class="hint">多久从 IMAP 服务器拉一次新邮件。10–3600 秒，改完立刻生效。</span>
+    <label>通知显示时长（秒）</label>
+    <input id="set-notify-timeout" type="number" min="30" max="86400" step="60" value="3600">
+    <span class="hint">系统通知保留多久还能被点击。30–86400 秒，默认 3600（1 小时）。</span>
+    <label class="chk"><input id="set-notify-enabled" type="checkbox" checked> 收到新邮件时弹系统通知</label>
+    <label>列表每页条数</label>
+    <input id="set-page-size" type="number" min="10" max="500" step="10" value="50">
+    <label class="chk"><input id="set-remote-images" type="checkbox"> 加载邮件正文里的远程图片</label>
+    <span class="hint">默认关闭，防止邮件里的跟踪像素。</span>
+    <div class="modal-actions">
+      <span id="settings-status" class="hint"></span>
+      <button id="settings-cancel">关闭</button>
+      <button id="settings-save" class="primary">保存</button>
+    </div>
   </div>
 </div>
 

@@ -45,6 +45,11 @@ pub fn db_path() -> PathBuf {
     mail_dir().join("cache.sqlite3")
 }
 
+/// 插件参数文件（Web 页面与 NPA 设置页共用的那份落地位置）。
+pub fn settings_path() -> PathBuf {
+    mail_dir().join("settings.json")
+}
+
 /// TLS 模式。
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]

@@ -29,6 +29,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/app.js", get(app_js))
         .route("/style.css", get(style_css))
         .route("/api/state", get(api_state))
+        .route("/api/settings", get(api_settings).post(api_update_settings))
         .route("/api/accounts", post(api_upsert_account))
         .route(
             "/api/accounts/{id}",
@@ -112,6 +113,25 @@ async fn api_state(State(state): State<Arc<AppState>>) -> Response {
         "counts": counts,
     });
     mcp::json_response(StatusCode::OK, &body, None)
+}
+
+/// 读取当前参数（Web 页面的设置面板用）。
+async fn api_settings(State(state): State<Arc<AppState>>) -> Response {
+    let settings = state.settings.read().await.clone();
+    mcp::json_response(StatusCode::OK, &json!({"settings": settings}), None)
+}
+
+/// 修改参数：轮询间隔、通知显示时长、通知开关等。改完立刻生效，不用重启插件。
+async fn api_update_settings(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
+    let patch: serde_json::Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return error(StatusCode::BAD_REQUEST, &format!("参数不对: {e}")),
+    };
+    // 只认白名单里的键，避免前端传脏字段把别的参数写坏。
+    match state.update_settings_json(&patch).await {
+        Ok(settings) => mcp::json_response(StatusCode::OK, &json!({"settings": settings}), None),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
 }
 
 /// 新增 / 修改账号。

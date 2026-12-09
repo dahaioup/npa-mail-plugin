@@ -161,19 +161,6 @@ async fn run_plugin() -> Result<()> {
     app::set_state(state.clone());
     let settings = state.settings.read().await.clone();
 
-    // 参数变更通道：stdio 那边收到 plugin.settings.apply 就从这里写回状态。
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<app::Settings>();
-    {
-        let state = state.clone();
-        tokio::spawn(async move {
-            while let Some(s) = rx.recv().await {
-                let mut cur = state.settings.write().await;
-                tracing::info!("参数已更新: {:?}", s.values());
-                *cur = s;
-            }
-        });
-    }
-
     // Web + MCP 服务。端口取参数里的 http_port（默认 56756）。
     let bind = bind_addr(settings.allow_lan);
     let listen_addr = format!("{bind}:{}", settings.http_port);
@@ -196,8 +183,7 @@ async fn run_plugin() -> Result<()> {
     // 后台收信。
     sync::spawn(state.clone());
 
-    let mut local = settings;
-    pluginrpc::run(state, &mut local, tx).await
+    pluginrpc::run(state).await
 }
 
 /// 只开 HTTP 服务。

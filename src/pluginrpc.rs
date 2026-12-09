@@ -10,7 +10,6 @@ use crate::tools;
 use anyhow::Result;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::mpsc::UnboundedSender;
 
 /// 插件信息（对应 core 的 internal/plugin.Info）。
 pub fn info(settings: &Settings) -> Value {
@@ -61,6 +60,14 @@ pub fn settings_spec() -> Vec<Value> {
             "setting": "plugin.mail.notify_enabled",
         }),
         json!({
+            "key": "notify_timeout_secs",
+            "label": "通知显示时长（秒）",
+            "type": "number",
+            "default": "3600",
+            "description": "系统通知保留多久可以被点击（用户晚点再点通知也能跳回邮件）。30–86400 秒。",
+            "setting": "plugin.mail.notify_timeout_secs",
+        }),
+        json!({
             "key": "page_size",
             "label": "列表每页条数",
             "type": "number",
@@ -96,11 +103,10 @@ pub fn settings_spec() -> Vec<Value> {
 }
 
 /// 插件模式主循环。
-pub async fn run(
-    state: std::sync::Arc<AppState>,
-    settings: &mut Settings,
-    tx: UnboundedSender<Settings>,
-) -> Result<()> {
+///
+/// 参数只有一个真相：`AppState.settings`。NPA 设置页下发参数和 Web 页面改参数，
+/// 都落到同一份 `settings` 上并写回磁盘。
+pub async fn run(state: std::sync::Arc<AppState>) -> Result<()> {
     let mut reader = BufReader::new(tokio::io::stdin());
     let mut out = tokio::io::stdout();
     loop {
@@ -118,16 +124,13 @@ pub async fn run(
         let id = req.get("id").cloned().unwrap_or(Value::Null);
         let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
         let params = req.get("params").cloned().unwrap_or(json!({}));
-        let resp = match dispatch(state.clone(), method, &params, settings).await {
+        let resp = match dispatch(state.clone(), method, &params).await {
             Ok(v) => json!({"jsonrpc":"2.0","id":id,"result":v}),
             Err(e) => {
                 json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":e.to_string()}})
             }
         };
         write_frame(&mut out, &resp).await?;
-        if method == "plugin.settings.apply" {
-            let _ = tx.send(settings.clone());
-        }
         if method == "plugin.shutdown" {
             return Ok(());
         }
@@ -136,21 +139,38 @@ pub async fn run(
 
 /// 方法分发。
 pub async fn dispatch(
-    _state: std::sync::Arc<AppState>,
+    state: std::sync::Arc<AppState>,
     method: &str,
     params: &Value,
-    settings: &mut Settings,
 ) -> Result<Value> {
     match method {
-        "plugin.initialize" => Ok(info(settings)),
+        "plugin.initialize" => {
+            let settings = state.settings.read().await.clone();
+            Ok(info(&settings))
+        }
         "plugin.health" => Ok(json!({"ok": true, "id": crate::PLUGIN_ID})),
         "plugin.shutdown" => Ok(json!({"ok": true})),
         "plugin.settings.describe" => Ok(json!({"settings": settings_spec()})),
-        "plugin.settings.get" => Ok(json!({"values": settings.values()})),
+        "plugin.settings.get" => {
+            let settings = state.settings.read().await.clone();
+            Ok(json!({"values": settings.values()}))
+        }
         "plugin.settings.apply" => {
             let values = params.get("values").cloned().unwrap_or(json!({}));
-            apply_values(settings, &values);
-            Ok(json!({"ok": true, "values": settings.values()}))
+            let mut map = std::collections::BTreeMap::new();
+            if let Some(obj) = values.as_object() {
+                for (k, v) in obj {
+                    let s = match v {
+                        Value::String(s) => s.clone(),
+                        Value::Bool(b) => b.to_string(),
+                        Value::Number(n) => n.to_string(),
+                        _ => continue,
+                    };
+                    map.insert(k.clone(), s);
+                }
+            }
+            let updated = state.update_settings(&map).await?;
+            Ok(json!({"ok": true, "values": updated.values()}))
         }
         other => {
             // 工具方法（mail.*）直接转给工具层。
@@ -167,23 +187,6 @@ pub async fn dispatch(
             anyhow::bail!("没有这个方法: {other}")
         }
     }
-}
-
-/// 把 core 下发的参数（字符串值）应用到 settings。
-fn apply_values(settings: &mut Settings, values: &Value) {
-    let mut map = std::collections::BTreeMap::new();
-    if let Some(obj) = values.as_object() {
-        for (k, v) in obj {
-            let s = match v {
-                Value::String(s) => s.clone(),
-                Value::Bool(b) => b.to_string(),
-                Value::Number(n) => n.to_string(),
-                _ => continue,
-            };
-            map.insert(k.clone(), s);
-        }
-    }
-    settings.apply(&map);
 }
 
 /// 读一帧：`Content-Length: N\r\n\r\n` + JSON 正文。
