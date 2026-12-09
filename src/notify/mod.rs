@@ -7,7 +7,12 @@
 // - macOS：UNUserNotificationCenter 硬性要求进程带 bundle id，命令行进程根本发不出通知，
 //   所以插件把通知写进队列目录，再拉起 helper .app（同一份二进制的 `notifier` 角色）显示通知、
 //   处理点击；没有 helper 时退回 osascript（能送达，不能点击）。
+//
+// 通知能力本身已经抽成了独立的通用插件 npa-notify（REST + MCP，供所有插件调用），
+// 所以这里优先把通知交给它；服务没起来时才退回本插件自带的实现。
 use anyhow::Result;
+
+pub mod service;
 
 /// 一条待推送的通知。
 #[derive(Clone, Debug)]
@@ -30,6 +35,14 @@ pub use macos::{install_helper, notifier_main};
 
 /// 推送通知（不阻塞）。
 pub fn notify(notice: &MailNotice) -> Result<()> {
+    // 首选：通用通知服务。
+    match service::notify_via_service(notice) {
+        Ok(true) => return Ok(()),
+        Ok(false) => tracing::warn!("通知服务没有接受通知，改用本地通知"),
+        Err(e) => tracing::warn!("通知服务不可用（{e:#}），改用本地通知"),
+    }
+
+    // 兜底：插件自带的本地实现。
     #[cfg(target_os = "macos")]
     {
         macos::notify(notice)

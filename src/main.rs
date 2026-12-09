@@ -23,6 +23,7 @@ mod store;
 mod sync;
 mod tls;
 mod tools;
+mod utf7;
 mod web;
 
 /// 插件 id（core 用它登记插件）。
@@ -76,13 +77,6 @@ enum Command {
 }
 
 fn main() -> Result<()> {
-    // helper .app 由 LaunchServices 拉起，argv 里可能夹带 -psn_xxx 这类参数，
-    // clap 会直接报错，所以 notifier 角色不走 clap 解析。
-    let argv: Vec<String> = std::env::args().collect();
-    if argv.iter().any(|a| a == "notifier") {
-        return notifier_main();
-    }
-
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_env_filter(
@@ -91,6 +85,13 @@ fn main() -> Result<()> {
         )
         .with_target(false)
         .init();
+
+    // helper .app 由 LaunchServices 拉起，argv 里可能夹带 -psn_xxx 这类参数，
+    // clap 会直接报错，所以 notifier 角色不走 clap 解析。
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.iter().any(|a| a == "notifier") || running_in_helper_app() {
+        return notifier_main();
+    }
 
     let cli = Cli::parse();
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -105,6 +106,25 @@ fn main() -> Result<()> {
         Command::Probe { account } => rt.block_on(run_probe(account)),
         Command::InstallNotifier { dest } => install_notifier(dest),
     }
+}
+
+/// 是否运行在通知 helper .app 里。
+///
+/// 用户点通知时，系统是直接把 helper .app 唤起来的（argv 里没有 `notifier`），
+/// 这时也要走通知角色，否则会当成普通命令行跑起来。
+#[cfg(target_os = "macos")]
+fn running_in_helper_app() -> bool {
+    use objc2_foundation::NSBundle;
+    NSBundle::mainBundle()
+        .bundleIdentifier()
+        .map(|id| id.to_string() == "com.npa.mail.notifier")
+        .unwrap_or(false)
+}
+
+/// 其它平台没有 helper .app。
+#[cfg(not(target_os = "macos"))]
+fn running_in_helper_app() -> bool {
+    false
 }
 
 /// macOS 通知 helper 的角色：轮询通知队列、显示通知、处理点击。

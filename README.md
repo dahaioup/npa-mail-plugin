@@ -119,7 +119,22 @@ cargo run -- probe     # 连通性检查：账号的 IMAP/SMTP 能不能连上�
 新邮件到达时弹系统通知，点通知直接打开插件页面里对应的那封邮件
 （深链形如 `http://127.0.0.1:56756/?account=<id>&folder=<folder>&uid=<uid>`）。
 
-三端的实现不一样，因为系统机制不一样：
+### 优先用通用通知服务（推荐）
+
+通知能力已经抽成了独立的通用插件 [npa-notify](https://github.com/dahaioup/npa-notify-plugin)
+（槽位 `notify`，端口 56757，带 REST + MCP 接口，别的插件也能用）。
+邮箱插件发通知时会先把通知 `POST` 给它：
+
+```bash
+curl -X POST http://127.0.0.1:56757/api/notify \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"新邮件","body":"…","url":"http://127.0.0.1:56756/?uid=1","source":"邮箱"}'
+```
+
+通知服务不可达时（比如还没装通知插件），插件会退回自带的本地通知实现，
+所以单独装邮箱插件也能收到提醒。
+
+### 三端实现
 
 | 平台 | 通道 | 点击跳转 | 说明 |
 | --- | --- | --- | --- |
@@ -134,7 +149,10 @@ macOS 需要额外说明：新通知接口要求发通知的进程**必须带 bu
 1. 把通知写进队列目录 `~/.npa/mail/notify-queue/`；
 2. 拉起 helper `.app`（`~/Applications/NPA Mail Notifier.app`，里面装的就是本插件这份二进制，
    以 `notifier` 子命令启动）——它带 bundle id，能正常显示通知；
-3. helper 轮询队列，显示通知，等用户点「打开」后打开链接，处理完删掉队列文件。
+3. helper 是真正的 Cocoa 应用（`NSApplicationActivationPolicy::Accessory` + `NSApp.run()`），
+   主线程跑事件循环，才能接住系统的激活事件和通知点击回调
+   （否则系统等不到 Apple Event 响应，会退回「选择打开方式 / 编辑脚本」的弹窗）；
+4. helper 轮询队列，显示通知，等用户点「打开」后打开链接，处理完删掉队列文件。
 
 helper 在第一次发通知时自动安装，也可以手动装：
 
@@ -145,6 +163,10 @@ npa-mail install-notifier
 装好后系统会弹一次「是否允许通知」，**必须点「允许」**，否则通知不会显示
 （系统设置 → 通知 → 「NPA 邮箱通知」里可以随时改）。
 如果 helper 装不上，插件会退回 `osascript` 发通知：能送达，但没有点击回调。
+
+> 装了通知插件的话，授权的是通知插件自己的 helper
+> （`~/Applications/NPA Notify.app`，bundle id `com.npa.notify`），
+> 邮箱插件的本地 helper 就用不上了。
 
 ## 目录结构
 

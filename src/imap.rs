@@ -156,6 +156,9 @@ impl ImapSession {
     }
 
     /// 列出所有文件夹。
+    ///
+    /// 服务器返回的文件夹名是 modified UTF-7（`&XfJT0ZAB-` 这样的形式），
+    /// 这里解码成人类可读的中文名。
     pub async fn folders(&mut self) -> Result<Vec<String>> {
         let mut names = Vec::new();
         let mut stream = self
@@ -165,7 +168,7 @@ impl ImapSession {
             .context("IMAP LIST 失败")?;
         while let Some(item) = stream.next().await {
             match item {
-                Ok(name) => names.push(name.name().to_string()),
+                Ok(name) => names.push(crate::utf7::decode(name.name())),
                 Err(e) => return Err(anyhow!("IMAP LIST 解析失败: {e}")),
             }
         }
@@ -174,10 +177,12 @@ impl ImapSession {
     }
 
     /// 选中文件夹，返回邮件总数。
+    ///
+    /// `folder` 是界面上的名字（可能是中文），发命令前要编码回 modified UTF-7。
     pub async fn select(&mut self, folder: &str) -> Result<u32> {
         let mailbox = self
             .session
-            .select(folder)
+            .select(&crate::utf7::encode(folder))
             .await
             .map_err(|e| anyhow!("IMAP SELECT {folder} 失败: {e}"))?;
         Ok(mailbox.exists)
@@ -282,7 +287,7 @@ impl ImapSession {
     #[allow(dead_code)]
     pub async fn move_to(&mut self, uid: u32, dest: &str) -> Result<()> {
         self.session
-            .uid_mv(uid.to_string(), dest.to_string())
+            .uid_mv(uid.to_string(), crate::utf7::encode(dest))
             .await
             .map_err(|e| anyhow!("IMAP MOVE 失败: {e}"))
     }
