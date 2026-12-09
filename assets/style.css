@@ -75,7 +75,15 @@ button.primary:hover { filter: brightness(1.08); }
 .sidebar, .list-pane, .detail-pane { min-height: 0; overflow: auto; }
 .sidebar { border-right: 1px solid var(--line); background: var(--panel); padding: 10px; }
 .list-pane { border-right: 1px solid var(--line); background: var(--panel); }
-.detail-pane { background: var(--bg); padding: 16px; }
+.detail-pane {
+  background: var(--bg);
+  padding: 16px;
+  /* 正文区域自己滚，外层不滚 */
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.detail { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
 
 .sidebar-title {
   font-size: 12px;
@@ -122,6 +130,7 @@ button.primary:hover { filter: brightness(1.08); }
 .messages .msg.unread .subject { font-weight: 700; }
 .msg .row1 { display: flex; justify-content: space-between; gap: 8px; }
 .msg .subject { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg .star { color: #f0a020; margin-right: 4px; }
 .msg .from { color: var(--muted); font-size: 12px; }
 .msg .date { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .msg .snippet {
@@ -134,14 +143,23 @@ button.primary:hover { filter: brightness(1.08); }
 
 .detail.empty { color: var(--muted); }
 .detail h2 { margin: 0 0 8px; font-size: 18px; }
-.detail .meta { color: var(--muted); font-size: 12px; margin-bottom: 14px; }
+.detail .meta { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
+.msg-actions {
+  display: flex;
+  gap: 8px;
+  margin: 0 0 12px;
+  flex: 0 0 auto;
+}
 .detail .body {
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   padding: 14px;
   overflow: auto;
-  max-height: 60vh;
+  /* 正文铺满剩余空间，自己滚，不撑破整页 */
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
 }
 .detail .body img { max-width: 100%; }
 .detail pre { white-space: pre-wrap; word-break: break-word; margin: 0; font: inherit; }

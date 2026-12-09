@@ -234,6 +234,11 @@ impl ImapSession {
             }
         }
         out.sort_by(|a, b| a.date.cmp(&b.date).then(a.uid.cmp(&b.uid)));
+        // IMAP 的 "n:*" 在 n 大于最大 UID 时会退回返回最大 UID，
+        // 所以必须在这里丢掉已见过的 UID，否则同一封邮件会被反复当成新邮件。
+        if let Some(uid) = since_uid {
+            out.retain(|h| h.uid > uid);
+        }
         Ok(out)
     }
 

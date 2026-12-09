@@ -156,7 +156,7 @@ function renderMessages() {
     div.className = 'msg' + (m.read ? '' : ' unread') + (m.uid === state.selectedUid ? ' active' : '');
     div.innerHTML = `
       <div class="row1">
-        <span class="subject">${escapeHtml(m.subject || '(无主题)')}</span>
+        <span class="subject">${m.flagged ? '<span class="star">★</span>' : ''}${escapeHtml(m.subject || '(无主题)')}</span>
         <span class="date">${fmtDate(m.date)}</span>
       </div>
       <div class="row1">
@@ -189,13 +189,13 @@ async function openMessage(uid) {
         收件人：${escapeHtml(m.to || '')}<br>
         时间：${fmtDate(m.date)} · 附件 ${atts.length} 个
       </div>
-      <div class="body" id="body"></div>
-      <div id="attachments"></div>
-      <div style="margin-top:12px;display:flex;gap:8px">
-        <button id="btn-read">标为已读</button>
-        <button id="btn-flag">加星标</button>
+      <div class="msg-actions">
+        <button id="btn-read">${m.read ? '标记未读' : '标为已读'}</button>
+        <button id="btn-flag">${m.flagged ? '取消星标' : '加星标'}</button>
         <button id="btn-reply">回复</button>
-      </div>`;
+      </div>
+      <div class="body" id="body"></div>
+      <div id="attachments"></div>`;
     const body = $('body');
     if (m.html) {
       body.innerHTML = m.html;
@@ -210,14 +210,15 @@ async function openMessage(uid) {
       body.innerHTML = `<pre>${escapeHtml(m.text || '')}</pre>`;
     }
     renderAttachments(atts);
-    $('btn-read').onclick = () => markMessage(uid, { read: true });
-    $('btn-flag').onclick = () => markMessage(uid, { flagged: true });
+    $('btn-read').onclick = () => markMessage(uid, { read: !(state.detailMsg && state.detailMsg.read) });
+    $('btn-flag').onclick = () => markMessage(uid, { flagged: !(state.detailMsg && state.detailMsg.flagged) });
     $('btn-reply').onclick = () => {
       openCompose({
         to: [extractEmail(m.from)],
         subject: (m.subject || '').startsWith('Re:') ? m.subject : `Re: ${m.subject || ''}`,
       });
     };
+    state.detailMsg = m;
     if (!m.read) markMessage(uid, { read: true }, true);
   } catch (e) {
     box.innerHTML = `<div class="meta">打开失败：${escapeHtml(e.message)}</div>`;
@@ -227,6 +228,16 @@ async function openMessage(uid) {
 function extractEmail(text) {
   const m = /<([^>]+)>/.exec(text || '');
   return (m ? m[1] : (text || '')).trim();
+}
+
+/** 顶部操作按钮的文案跟着邮件状态走。 */
+function refreshDetailButtons() {
+  const m = state.detailMsg;
+  if (!m) return;
+  const rb = $('btn-read');
+  const fb = $('btn-flag');
+  if (rb) rb.textContent = m.read ? '标记未读' : '标为已读';
+  if (fb) fb.textContent = m.flagged ? '取消星标' : '加星标';
 }
 
 function fmtSize(n) {
@@ -283,8 +294,10 @@ async function markMessage(uid, flags, quiet) {
     });
     const m = state.messages.find((x) => x.uid === uid);
     if (m) Object.assign(m, flags);
+    if (state.detailMsg && state.detailMsg.uid === uid) Object.assign(state.detailMsg, flags);
     renderMessages();
     await loadState();
+    refreshDetailButtons();
     if (!quiet) toast('已标记');
   } catch (e) {
     if (!quiet) toast(e.message, true);

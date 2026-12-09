@@ -758,6 +758,10 @@ pub async fn sync_account(
     let web_port = settings.http_port;
 
     for header in &headers {
+        // 兜底：已见过的 UID 一律不再当新邮件（防止重复通知）。
+        if header.uid <= max_uid {
+            continue;
+        }
         max_uid = max_uid.max(header.uid);
         let raw = match session.fetch_raw(header.uid).await {
             Ok(r) => r,
