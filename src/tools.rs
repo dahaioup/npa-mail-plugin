@@ -65,6 +65,20 @@ pub fn tools() -> Vec<ToolDef> {
             }),
         },
         ToolDef {
+            name: "get_attachment",
+            description: "取一个附件的内容（文本类返回文本，其它返回 base64）。",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "account_id": {"type": "string"},
+                    "folder": {"type": "string"},
+                    "uid": {"type": "integer", "description": "邮件 UID"},
+                    "idx": {"type": "integer", "description": "附件序号（从 get_message 的 attachments 里取）"}
+                },
+                "required": ["account_id", "uid", "idx"]
+            }),
+        },
+        ToolDef {
             name: "send",
             description: "用指定账号发送邮件（支持纯文本正文或 HTML 正文）。",
             schema: json!({
@@ -192,6 +206,40 @@ pub async fn call(name: &str, args: Value) -> Result<Value> {
                 .ok_or_else(|| anyhow!("缺少 uid"))?;
             let message = service::get_message(&state, &account_id, &folder, uid).await?;
             Ok(json!({ "message": message }))
+        }
+        "get_attachment" => {
+            if account_id.is_empty() {
+                anyhow::bail!("缺少 account_id");
+            }
+            let uid = args
+                .get("uid")
+                .and_then(|v| v.as_i64())
+                .ok_or_else(|| anyhow!("缺少 uid"))?;
+            let idx = args
+                .get("idx")
+                .and_then(|v| v.as_u64())
+                .ok_or_else(|| anyhow!("缺少 idx"))? as usize;
+            let (meta, data) = service::attachment_bytes(&state, &account_id, &folder, uid, idx)
+                .await?
+                .ok_or_else(|| anyhow!("附件不存在"))?;
+            use base64::Engine;
+            let is_text = meta.mime.starts_with("text/")
+                || meta.mime == "application/json"
+                || meta.mime == "application/xml";
+            let text = if is_text {
+                String::from_utf8_lossy(&data).to_string()
+            } else {
+                String::new()
+            };
+            Ok(json!({
+                "name": meta.name,
+                "mime": meta.mime,
+                "size": meta.size,
+                "inline": meta.inline,
+                "cid": meta.cid,
+                "text": text,
+                "base64": base64::engine::general_purpose::STANDARD.encode(&data),
+            }))
         }
         "send" => {
             let to = string_list(args.get("to"));

@@ -181,14 +181,16 @@ async function openMessage(uid) {
     const data = await api(
       `/api/accounts/${state.accountId}/message?folder=${encodeURIComponent(state.folder)}&uid=${uid}`);
     const m = data.message;
+    const atts = Array.isArray(m.attachments) ? m.attachments : [];
     box.innerHTML = `
       <h2>${escapeHtml(m.subject || '(无主题)')}</h2>
       <div class="meta">
         发件人：${escapeHtml(m.from)}<br>
         收件人：${escapeHtml(m.to || '')}<br>
-        时间：${fmtDate(m.date)} · 大小 ${m.attachments ? m.attachments + ' 个附件' : '无附件'}
+        时间：${fmtDate(m.date)} · 附件 ${atts.length} 个
       </div>
       <div class="body" id="body"></div>
+      <div id="attachments"></div>
       <div style="margin-top:12px;display:flex;gap:8px">
         <button id="btn-read">标为已读</button>
         <button id="btn-flag">加星标</button>
@@ -197,15 +199,17 @@ async function openMessage(uid) {
     const body = $('body');
     if (m.html) {
       body.innerHTML = m.html;
-      // 远程图片默认不加载（防追踪）
+      // 远程图片默认不加载（防追踪）；cid: 图片已由服务端换成插件地址，保留
       body.querySelectorAll('img').forEach((img) => {
-        if (!img.getAttribute('src') || img.getAttribute('src').startsWith('data:')) return;
+        const src = img.getAttribute('src') || '';
+        if (!src || src.startsWith('data:') || src.startsWith('/')) return;
         if (!state.settings.load_remote_images) img.removeAttribute('src');
         img.setAttribute('loading', 'lazy');
       });
     } else {
       body.innerHTML = `<pre>${escapeHtml(m.text || '')}</pre>`;
     }
+    renderAttachments(atts);
     $('btn-read').onclick = () => markMessage(uid, { read: true });
     $('btn-flag').onclick = () => markMessage(uid, { flagged: true });
     $('btn-reply').onclick = () => {
@@ -223,6 +227,51 @@ async function openMessage(uid) {
 function extractEmail(text) {
   const m = /<([^>]+)>/.exec(text || '');
   return (m ? m[1] : (text || '')).trim();
+}
+
+function fmtSize(n) {
+  if (!n && n !== 0) return '';
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  return (n / 1024 / 1024).toFixed(2) + ' MB';
+}
+
+/** 附件区：可预览的给「新标签预览」，其余给「新标签打开」（浏览器会下载）。 */
+function renderAttachments(atts) {
+  const box = $('attachments');
+  if (!box) return;
+  if (!atts || !atts.length) {
+    box.innerHTML = '';
+    return;
+  }
+  const items = atts
+    .map((a) => {
+      const name = escapeHtml(a.name || `附件 ${a.idx + 1}`);
+      const mime = escapeHtml(a.mime || '');
+      const label = escapeHtml(typeLabel(a));
+      const size = fmtSize(a.size);
+      const preview = a.previewable
+        ? `<a class="att-open" href="${a.url}" target="_blank" rel="noopener">预览</a>`
+        : `<a class="att-open" href="${a.url}" target="_blank" rel="noopener">打开</a>`;
+      return `<div class="att">
+        <span class="att-name" title="${name}">${name}</span>
+        <span class="att-meta" title="${mime}">${label}${size ? ' · ' + size : ''}</span>
+        ${preview}
+        <a class="att-dl" href="${a.download_url}">下载</a>
+      </div>`;
+    })
+    .join('');
+  box.innerHTML = `<div class="att-list"><div class="att-title">附件（${atts.length}）</div>${items}</div>`;
+}
+
+/** 友好的类型标签：优先用扩展名，没有就用 mime 的子类型。 */
+function typeLabel(a) {
+  const name = a.name || '';
+  const m = /\.([A-Za-z0-9]{1,8})$/.exec(name);
+  if (m) return m[1].toUpperCase();
+  const mime = a.mime || '';
+  const sub = mime.split('/')[1] || '';
+  return (sub.split(/[;+]/)[0] || '文件').toUpperCase();
 }
 
 async function markMessage(uid, flags, quiet) {

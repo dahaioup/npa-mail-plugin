@@ -1,6 +1,7 @@
 // 业务层：账号、收信、发信、标记。Web API 与 MCP 工具都调这里，保证行为一致。
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::app::{AppState, ServerEvent};
@@ -87,9 +88,77 @@ pub struct MessageView {
     pub snippet: String,
     pub text: String,
     pub html: Option<String>,
-    pub attachments: Vec<AttachmentMeta>,
+    pub attachments: Vec<AttachmentView>,
     pub read: bool,
     pub flagged: bool,
+}
+
+/// 附件视图（给 Web UI / MCP 用）。
+#[derive(Clone, Debug, Serialize)]
+pub struct AttachmentView {
+    pub idx: usize,
+    pub name: String,
+    pub mime: String,
+    pub size: usize,
+    pub inline: bool,
+    pub cid: Option<String>,
+    /// 浏览器能不能直接渲染（新标签打开就是预览）。
+    pub previewable: bool,
+    /// 预览地址（新标签打开）。
+    pub url: String,
+    /// 下载地址（强制下载）。
+    pub download_url: String,
+}
+
+/// 拼出附件的 HTTP 地址（相对路径，页面与接口同源）。
+fn attachment_urls(
+    account_id: &str,
+    folder: &str,
+    uid: i64,
+    idx: usize,
+    _http_port: u16,
+) -> (String, String) {
+    let base = format!(
+        "/api/accounts/{account_id}/attachment?folder={folder}&uid={uid}&idx={idx}",
+        folder = urlencode(folder),
+    );
+    (base.clone(), format!("{base}&download=true"))
+}
+
+/// 极简 URL 编码（只处理路径/查询里必须转义的字符）。
+fn urlencode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// 由附件元信息 + 账号/位置拼出视图。
+fn attachment_view(
+    account_id: &str,
+    folder: &str,
+    uid: i64,
+    meta: &AttachmentMeta,
+    http_port: u16,
+) -> AttachmentView {
+    let (url, download_url) = attachment_urls(account_id, folder, uid, meta.idx, http_port);
+    AttachmentView {
+        idx: meta.idx,
+        name: meta.name.clone(),
+        mime: meta.mime.clone(),
+        size: meta.size,
+        inline: meta.inline,
+        cid: meta.cid.clone(),
+        previewable: mime::is_previewable(&meta.mime),
+        url,
+        download_url,
+    }
 }
 
 /// 发信请求。
@@ -286,6 +355,16 @@ pub async fn get_message(
         (msg, body)
     };
 
+    // 缓存里记着有附件、但附件表里没有（旧版本缓存）→ 需要回服务器补一次
+    let attachment_count = cached.as_ref().map(|m| m.attachments).unwrap_or(0);
+    let mut need_refetch_attachments = false;
+    {
+        let store = state.store.lock().await;
+        if attachment_count > 0 && store.list_attachments(account_id, folder, uid)?.is_empty() {
+            need_refetch_attachments = true;
+        }
+    }
+
     let mut view = match cached {
         Some(m) => MessageView {
             account_id: m.account_id,
@@ -315,7 +394,12 @@ pub async fn get_message(
             let raw = session.fetch_raw(uid as u32).await?;
             session.logout().await;
             let parsed = mime::parse(&raw)?;
-            let html = parsed.html.as_deref().map(mime::sanitize_html);
+            let metas: Vec<mime::AttachmentMeta> =
+                parsed.attachments.iter().map(|a| a.meta.clone()).collect();
+            let html = parsed.html.as_deref().map(|h| {
+                let linked = rewrite_cid_links(h, &cid_index(&metas), account_id, folder, uid);
+                mime::sanitize_html(&linked)
+            });
             let cached = CachedMessage {
                 account_id: account_id.to_string(),
                 folder: folder.to_string(),
@@ -345,6 +429,7 @@ pub async fn get_message(
                     html.as_deref(),
                     &parsed.cc.join(", "),
                 )?;
+                store.put_attachments(account_id, folder, uid, &parsed.attachments)?;
             }
             MessageView {
                 account_id: account_id.to_string(),
@@ -362,7 +447,7 @@ pub async fn get_message(
                 snippet: parsed.snippet(),
                 text: parsed.text.clone(),
                 html,
-                attachments: parsed.attachments.clone(),
+                attachments: Vec::new(),
                 read: true,
                 flagged: false,
             }
@@ -380,7 +465,192 @@ pub async fn get_message(
             view.cc = cc;
         }
     }
+
+    // 附件：缓存里没有（旧缓存或同步时没存下）就去服务器现拉一封
+    if view.attachments.is_empty() {
+        let stored = {
+            let store = state.store.lock().await;
+            store.list_attachments(account_id, folder, uid)?
+        };
+        if !stored.is_empty() {
+            let http_port = state.settings.read().await.http_port;
+            view.attachments = stored
+                .iter()
+                .map(|m| attachment_view(account_id, folder, uid, m, http_port))
+                .collect();
+        }
+    }
+    // 老缓存：附件表是空的，但邮件头部记着有附件 → 回服务器补一次
+    if view.attachments.is_empty() && (need_refetch_attachments || attachment_count > 0) {
+        if let Some((metas, raw_html)) = fetch_attachments(state, account_id, folder, uid).await? {
+            let http_port = state.settings.read().await.http_port;
+            view.attachments = metas
+                .iter()
+                .map(|m| attachment_view(account_id, folder, uid, m, http_port))
+                .collect();
+            // 补的时候把正文也换成新解析的版本：
+            // 老缓存里的正文是旧净化逻辑存的，cid: 已经被丢掉了，正文里的图是裂的。
+            if let Some(raw_html) = raw_html {
+                let linked =
+                    rewrite_cid_links(&raw_html, &cid_index(&metas), account_id, folder, uid);
+                let fresh = mime::sanitize_html(&linked);
+                {
+                    let store = state.store.lock().await;
+                    let _ =
+                        store.put_body(account_id, folder, uid, &view.text, Some(&fresh), &view.cc);
+                }
+                view.html = Some(fresh);
+            }
+        }
+    }
+    // 兜底：老缓存里的正文可能还留着 cid:，而附件这时已经能从缓存读到了
+    if let Some(html) = view.html.clone() {
+        if html.contains("cid:") {
+            let metas: Vec<mime::AttachmentMeta> = view
+                .attachments
+                .iter()
+                .map(|a| mime::AttachmentMeta {
+                    idx: a.idx,
+                    name: a.name.clone(),
+                    mime: a.mime.clone(),
+                    size: a.size,
+                    inline: a.inline,
+                    cid: a.cid.clone(),
+                })
+                .collect();
+            view.html = Some(rewrite_cid_links(
+                &html,
+                &cid_index(&metas),
+                account_id,
+                folder,
+                uid,
+            ));
+        }
+    }
     Ok(view)
+}
+
+/// 把正文 HTML 里的 `cid:xxx` 换成附件地址。
+///
+/// 必须在 HTML 净化**之前**做：ammonia 会丢掉不在白名单里的协议（`cid:` 就属于这种），
+/// 净化之后再换就白换了。扫描时按「cid: 后面到分隔符为止」的完整 token 匹配，
+/// 避免把 `cid:abc` 错配到 `cid:abc@domain` 上。
+fn rewrite_cid_links(
+    html: &str,
+    cids: &HashMap<String, usize>,
+    account_id: &str,
+    folder: &str,
+    uid: i64,
+) -> String {
+    if cids.is_empty() {
+        return html.to_string();
+    }
+    let mut out = String::with_capacity(html.len());
+    let bytes = html.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if html[i..].starts_with("cid:") {
+            let start = i + 4;
+            let mut j = start;
+            while j < bytes.len() {
+                let c = bytes[j] as char;
+                if c.is_whitespace() || matches!(c, '"' | '\'' | '>' | '<' | ')' | '(') {
+                    break;
+                }
+                j += 1;
+            }
+            let token = &html[start..j];
+            if let Some(idx) = cids.get(token) {
+                let (url, _) = attachment_urls(account_id, folder, uid, *idx, 0);
+                out.push_str(&url);
+                i = j;
+                continue;
+            }
+        }
+        let ch = html[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// 附件列表 → cid → 附件序号。
+fn cid_index(attachments: &[mime::AttachmentMeta]) -> HashMap<String, usize> {
+    let mut map = HashMap::new();
+    for att in attachments {
+        if let Some(cid) = att.cid.as_deref() {
+            if !cid.is_empty() {
+                map.insert(cid.to_string(), att.idx);
+            }
+        }
+    }
+    map
+}
+
+/// 从服务器取一封邮件，把附件写进缓存，返回 (附件元信息, 原始 HTML)。
+async fn fetch_attachments(
+    state: &Arc<AppState>,
+    account_id: &str,
+    folder: &str,
+    uid: i64,
+) -> Result<Option<(Vec<mime::AttachmentMeta>, Option<String>)>> {
+    let account = state.account(account_id).await?;
+    let mut session = imap_session(state, &account).await?;
+    session.select(folder).await?;
+    let raw = session.fetch_raw(uid as u32).await?;
+    session.logout().await;
+    let parsed = mime::parse(&raw)?;
+    let metas: Vec<mime::AttachmentMeta> =
+        parsed.attachments.iter().map(|a| a.meta.clone()).collect();
+    {
+        let store = state.store.lock().await;
+        store.put_attachments(account_id, folder, uid, &parsed.attachments)?;
+    }
+    Ok(Some((metas, parsed.html.clone())))
+}
+
+/// 取一个附件的内容：先查缓存，没有就从服务器现拉整封再解析。
+pub async fn attachment_bytes(
+    state: &Arc<AppState>,
+    account_id: &str,
+    folder: &str,
+    uid: i64,
+    idx: usize,
+) -> Result<Option<(AttachmentView, Vec<u8>)>> {
+    let cached = {
+        let store = state.store.lock().await;
+        store.get_attachment(account_id, folder, uid, idx)?
+    };
+    if let Some((meta, data)) = cached {
+        let http_port = state.settings.read().await.http_port;
+        return Ok(Some((
+            attachment_view(account_id, folder, uid, &meta, http_port),
+            data,
+        )));
+    }
+
+    // 缓存里没有：现拉一封，解析出附件后写回缓存
+    let account = state.account(account_id).await?;
+    let mut session = imap_session(state, &account).await?;
+    session.select(folder).await?;
+    let raw = session.fetch_raw(uid as u32).await?;
+    session.logout().await;
+    let parsed = mime::parse(&raw)?;
+    {
+        let store = state.store.lock().await;
+        store.put_attachments(account_id, folder, uid, &parsed.attachments)?;
+    }
+    let http_port = state.settings.read().await.http_port;
+    Ok(parsed
+        .attachments
+        .iter()
+        .find(|a| a.meta.idx == idx)
+        .map(|a| {
+            (
+                attachment_view(account_id, folder, uid, &a.meta, http_port),
+                a.data.clone(),
+            )
+        }))
 }
 
 /// 标记已读/星标。
@@ -497,7 +767,24 @@ pub async fn sync_account(
             Ok(p) => p,
             Err(_) => continue,
         };
-        let html = parsed.html.as_deref().map(mime::sanitize_html);
+        let html = parsed.html.as_deref().map(|h| {
+            // 先把 cid: 换成插件自己的附件地址，再做 HTML 净化：
+            // ammonia 会丢掉不在白名单里的协议（cid: 就属于这种），后换就白换了。
+            let linked = rewrite_cid_links(
+                h,
+                &cid_index(
+                    &parsed
+                        .attachments
+                        .iter()
+                        .map(|a| a.meta.clone())
+                        .collect::<Vec<_>>(),
+                ),
+                &account.id,
+                &folder,
+                header.uid as i64,
+            );
+            mime::sanitize_html(&linked)
+        });
         let cached = CachedMessage {
             account_id: account.id.clone(),
             folder: folder.clone(),
@@ -551,6 +838,7 @@ pub async fn sync_account(
                 html.as_deref(),
                 &parsed.cc.join(", "),
             )?;
+            store.put_attachments(&account.id, &folder, header.uid as i64, &parsed.attachments)?;
         }
         new_count += 1;
 

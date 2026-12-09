@@ -193,3 +193,51 @@ details summary { cursor: pointer; margin-top: 14px; color: var(--accent); }
 }
 .toast.hidden { display: none; }
 .toast.err { background: var(--danger); color: #fff; }
+
+/* 附件列表 */
+.att-list {
+  margin-top: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  background: var(--panel, rgba(127, 127, 127, 0.05));
+}
+.att-title {
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.att {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+.att:first-of-type { border-top: none; }
+.att-name {
+  flex: 1 1 220px;
+  min-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.att-meta {
+  flex: 0 1 auto;
+  max-width: 40%;
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.att-open, .att-dl {
+  flex: 0 0 auto;
+  font-size: 12px;
+  text-decoration: none;
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.att-open { color: var(--accent); }
+.att-dl:hover, .att-open:hover { border-color: var(--accent); }

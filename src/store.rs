@@ -77,6 +77,19 @@ impl Store {
                 cc         TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY (account_id, folder, uid)
             );
+            CREATE TABLE IF NOT EXISTS attachments (
+                account_id TEXT NOT NULL,
+                folder     TEXT NOT NULL,
+                uid        INTEGER NOT NULL,
+                idx        INTEGER NOT NULL,
+                name       TEXT NOT NULL DEFAULT '',
+                mime       TEXT NOT NULL DEFAULT '',
+                size       INTEGER NOT NULL DEFAULT 0,
+                inline     INTEGER NOT NULL DEFAULT 0,
+                cid        TEXT NOT NULL DEFAULT '',
+                data       BLOB,
+                PRIMARY KEY (account_id, folder, uid, idx)
+            );
             "#,
         )?;
         Ok(Self { conn })
@@ -294,6 +307,10 @@ impl Store {
             "DELETE FROM bodies WHERE account_id=?1",
             params![account_id],
         )?;
+        self.conn.execute(
+            "DELETE FROM attachments WHERE account_id=?1",
+            params![account_id],
+        )?;
         Ok(())
     }
 
@@ -332,6 +349,98 @@ impl Store {
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
             )))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// 写入一封邮件的附件（先清掉旧记录，再整份写入）。
+    pub fn put_attachments(
+        &self,
+        account_id: &str,
+        folder: &str,
+        uid: i64,
+        attachments: &[crate::mime::Attachment],
+    ) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM attachments WHERE account_id=?1 AND folder=?2 AND uid=?3",
+            params![account_id, folder, uid],
+        )?;
+        let mut stmt = self.conn.prepare(
+            "INSERT INTO attachments(account_id, folder, uid, idx, name, mime, size, inline, cid, data) \
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+        )?;
+        for att in attachments {
+            stmt.execute(params![
+                account_id,
+                folder,
+                uid,
+                att.meta.idx as i64,
+                att.meta.name,
+                att.meta.mime,
+                att.meta.size as i64,
+                att.meta.inline as i64,
+                att.meta.cid.clone().unwrap_or_default(),
+                att.data,
+            ])?;
+        }
+        Ok(())
+    }
+
+    /// 列出某封邮件的附件元信息（不含内容）。
+    pub fn list_attachments(
+        &self,
+        account_id: &str,
+        folder: &str,
+        uid: i64,
+    ) -> Result<Vec<crate::mime::AttachmentMeta>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT idx, name, mime, size, inline, cid FROM attachments \
+             WHERE account_id=?1 AND folder=?2 AND uid=?3 ORDER BY idx",
+        )?;
+        let rows = stmt.query_map(params![account_id, folder, uid], |r| {
+            let cid: String = r.get(5)?;
+            Ok(crate::mime::AttachmentMeta {
+                idx: r.get::<_, i64>(0)? as usize,
+                name: r.get(1)?,
+                mime: r.get(2)?,
+                size: r.get::<_, i64>(3)? as usize,
+                inline: r.get::<_, i64>(4)? != 0,
+                cid: if cid.is_empty() { None } else { Some(cid) },
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// 取一个附件的内容。
+    pub fn get_attachment(
+        &self,
+        account_id: &str,
+        folder: &str,
+        uid: i64,
+        idx: usize,
+    ) -> Result<Option<(crate::mime::AttachmentMeta, Vec<u8>)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT idx, name, mime, size, inline, cid, data FROM attachments \
+             WHERE account_id=?1 AND folder=?2 AND uid=?3 AND idx=?4",
+        )?;
+        let mut rows = stmt.query(params![account_id, folder, uid, idx as i64])?;
+        if let Some(row) = rows.next()? {
+            let cid: String = row.get(5)?;
+            let meta = crate::mime::AttachmentMeta {
+                idx: row.get::<_, i64>(0)? as usize,
+                name: row.get(1)?,
+                mime: row.get(2)?,
+                size: row.get::<_, i64>(3)? as usize,
+                inline: row.get::<_, i64>(4)? != 0,
+                cid: if cid.is_empty() { None } else { Some(cid) },
+            };
+            let data: Vec<u8> = row.get(6).unwrap_or_default();
+            Ok(Some((meta, data)))
         } else {
             Ok(None)
         }

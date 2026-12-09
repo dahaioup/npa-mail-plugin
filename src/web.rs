@@ -37,6 +37,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/accounts/{id}/folders", get(api_folders))
         .route("/api/accounts/{id}/messages", get(api_messages))
         .route("/api/accounts/{id}/message", get(api_message))
+        .route("/api/accounts/{id}/attachment", get(api_attachment))
         .route("/api/send", post(api_send))
         .route("/api/mark", post(api_mark))
         .route("/api/sync", post(api_sync))
@@ -207,6 +208,65 @@ async fn api_message(
     };
     match service::get_message(&state, &id, &folder, q.uid).await {
         Ok(message) => mcp::json_response(StatusCode::OK, &json!({"message": message}), None),
+        Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
+    }
+}
+
+/// 附件内容：浏览器新标签打开就是预览（inline），带 download=1 则是下载。
+#[derive(Debug, Deserialize)]
+struct AttachmentQuery {
+    #[serde(default)]
+    folder: String,
+    uid: i64,
+    idx: usize,
+    #[serde(default)]
+    download: Option<bool>,
+}
+
+async fn api_attachment(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(q): Query<AttachmentQuery>,
+) -> Response {
+    let folder = if q.folder.trim().is_empty() {
+        "INBOX".to_string()
+    } else {
+        q.folder.trim().to_string()
+    };
+    match service::attachment_bytes(&state, &id, &folder, q.uid, q.idx).await {
+        Ok(Some((meta, data))) => {
+            let disposition = if q.download.unwrap_or(false) {
+                "attachment"
+            } else {
+                "inline"
+            };
+            let header_value = format!(
+                "{disposition}; {}",
+                crate::mime::content_disposition_filename(&meta.name)
+            );
+            let mut response = (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, meta.mime.clone()),
+                    (header::CONTENT_DISPOSITION, header_value),
+                    (header::CACHE_CONTROL, "private, max-age=600".to_string()),
+                    (
+                        axum::http::HeaderName::from_static("x-content-type-options"),
+                        "nosniff".to_string(),
+                    ),
+                ],
+                data,
+            )
+                .into_response();
+            // 让浏览器能拿到文件名与类型
+            response.headers_mut().insert(
+                header::CONTENT_LENGTH,
+                HeaderValue::from_str(&meta.size.to_string())
+                    .unwrap_or(HeaderValue::from_static("0")),
+            );
+            response
+        }
+        Ok(None) => error(StatusCode::NOT_FOUND, "附件不存在"),
         Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
     }
 }

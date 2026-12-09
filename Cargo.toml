@@ -65,6 +65,8 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 mail-parser = { version = "1", features = ["full_encoding"] }
 mail-builder = "2"
 ammonia = "4"
+# 附件文件名解码：RFC 2047 编码字可能是 GB18030 / GBK / Big5，需要按字符集还原
+encoding_rs = "0.8"
 
 # 本地缓存（SQLite）
 rusqlite = { version = "0.43", features = ["bundled"] }
