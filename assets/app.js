@@ -426,6 +426,7 @@ async function saveSettings() {
     $('settings-status').textContent = '已保存并生效';
     toast('参数已保存');
     await loadState();
+    setTimeout(() => $('settings-modal').classList.add('hidden'), 600);
   } catch (e) {
     $('settings-status').textContent = e.message;
     toast(e.message, true);
